@@ -54,7 +54,7 @@ Environment variables:
 |-----|---------|---|
 | `GOOGLE_CLOUD_PROJECT` | — | required, Vertex AI project |
 | `GOOGLE_CLOUD_LOCATION` | — | required; 3.x models need `global` |
-| `GEMINI_MODEL` | `gemini-3.8-flash` | any Gemini model id |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` | any Gemini model id |
 | `GEMINI_TEMPERATURE` | `0.2` | |
 
 ## Call it
@@ -83,7 +83,7 @@ Response shape:
   "critic": { "approved": true, "checks": [ ... ] },
   "revised": false,                     // true if the critic forced a rewrite
   "design_notes": "...",
-  "model": "gemini-3.8-flash"
+  "model": "gemini-4-hydrogen"
 }
 ```
 

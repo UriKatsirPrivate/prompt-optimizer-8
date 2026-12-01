@@ -258,7 +258,7 @@ google-generativeai package):
 
     client = genai.Client(vertexai=True)  # reads GOOGLE_CLOUD_PROJECT / GOOGLE_CLOUD_LOCATION + ADC
     resp = client.models.generate_content(
-        model="gemini-3.8-flash",
+        model="gemini-4-hydrogen",
         contents=filled_prompt,
     )
     print(resp.text)\

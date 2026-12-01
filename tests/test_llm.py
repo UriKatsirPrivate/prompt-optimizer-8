@@ -48,7 +48,7 @@ def test_client_is_constructed_lazily_with_vertexai_and_cached(monkeypatch):
     ctor = MagicMock(return_value=MagicMock())
     monkeypatch.setattr("app.llm.genai.Client", ctor)
 
-    llm = LLM(model="gemini-3.8-flash")
+    llm = LLM(model="gemini-4-hydrogen")
     ctor.assert_not_called()
 
     first = llm.client

@@ -11,7 +11,7 @@ class Settings:
     """
 
     model: str = field(
-        default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+        default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
     )
     temperature: float = field(
         default_factory=lambda: float(os.environ.get("GEMINI_TEMPERATURE", "0.2"))
