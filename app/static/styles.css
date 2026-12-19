@@ -144,17 +144,18 @@ header .gh-link:hover img { opacity: 1; }
 
 main {
   display: grid;
-  grid-template-columns: minmax(350px, 440px) 1fr;
+  grid-template-columns: minmax(340px, 420px) minmax(0, 1fr);
   gap: 24px;
   padding: 24px 28px;
   max-width: 1440px;
   margin: 0 auto;
 }
 
+main > section { min-width: 0; }
+
 @media (max-width: 960px) {
   main { grid-template-columns: 1fr; padding: 16px; }
-  .left-col.chat-mode { position: static; width: auto; height: auto !important; top: auto !important; }
-  main.chat-active > section { grid-column: auto; }
+  .left-col.chat-mode { position: static; height: auto !important; top: auto !important; }
   #chat-panel.on { max-height: 72vh; }
 }
 
@@ -169,21 +170,18 @@ main {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
   align-self: start;
   position: sticky;
   top: 24px;
 }
 
 .left-col.chat-mode {
-  position: fixed;
-  top: 24px;
-  height: calc(100vh - 48px);
-  width: min(440px, calc(100vw - 56px));
-  left: calc(max(0px, (100vw - 1440px) / 2) + 28px);
-  z-index: 10;
+  position: sticky;
+  top: 84px;
+  height: calc(100vh - 108px);
 }
 .left-col.chat-mode #form { overflow-y: auto; max-height: 45vh; }
-main.chat-active > section { grid-column: 2; }
 
 /* Run summary header */
 #run-summary { display: none; padding: 10px 14px; }
