@@ -5,9 +5,41 @@ BEFORE verdict fields, so the model spends tokens thinking before it commits
 to an answer (technique #03 — answer last, not first — applied to ourselves).
 """
 
-from typing import Literal
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, Field
+
+
+class ClarificationItem(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    answer: str = Field(max_length=2000)
+
+
+# --------------------------------------------------------------------------
+# Pre-flight clarification stage
+# --------------------------------------------------------------------------
+class ClarifyQuestion(BaseModel):
+    question: str = Field(description="Concise, high-leverage clarifying question")
+    placeholder: str = Field(
+        default="", description="Short example answer to guide the user"
+    )
+
+
+class ClarifyRequest(BaseModel):
+    use_case: str = Field(min_length=1, max_length=12000)
+    existing_prompt: str | None = Field(default=None, max_length=24000)
+    stakes: Literal["standard", "high"] = "standard"
+
+
+class ClarifyResponse(BaseModel):
+    reasoning: str = Field(
+        description="Assessment of whether critical details are missing or ambiguous"
+    )
+    needs_clarification: bool
+    questions: list[ClarifyQuestion] = Field(
+        default_factory=list,
+        description="Up to 3 concise clarifying questions when needs_clarification is true",
+    )
 
 
 # --------------------------------------------------------------------------
@@ -96,9 +128,22 @@ class CriticReport(BaseModel):
 # API request / response
 # --------------------------------------------------------------------------
 class OptimizeRequest(BaseModel):
-    use_case: str = Field(min_length=1, description="What the prompt is for")
+    use_case: str = Field(
+        min_length=1, max_length=12000, description="What the prompt is for"
+    )
     existing_prompt: str | None = Field(
-        default=None, description="Current prompt to improve, if any"
+        default=None,
+        max_length=24000,
+        description="Current prompt to improve, if any",
+    )
+    stakes: Literal["standard", "high"] = Field(
+        default="standard",
+        description="Risk/stakes level of the task",
+    )
+    clarifications: list[ClarificationItem] = Field(
+        default_factory=list,
+        max_length=10,
+        description="Optional Q&A clarifications provided before optimization",
     )
 
 
@@ -116,6 +161,7 @@ class OptimizeResponse(BaseModel):
     )
     design_notes: str
     model: str
+    stakes: Literal["standard", "high"] = "standard"
 
 
 # --------------------------------------------------------------------------
@@ -123,7 +169,7 @@ class OptimizeResponse(BaseModel):
 # --------------------------------------------------------------------------
 class ChatTurn(BaseModel):
     role: Literal["user", "assistant"]
-    content: str
+    content: str = Field(min_length=1, max_length=16000)
 
 
 class ChatRequest(BaseModel):
@@ -132,7 +178,7 @@ class ChatRequest(BaseModel):
         "optimized_prompt reflects any edits from earlier chat turns"
     )
     messages: list[ChatTurn] = Field(
-        min_length=1, description="Conversation so far, latest user turn last"
+        min_length=1, max_length=50, description="Conversation so far, latest user turn last"
     )
 
 
@@ -143,3 +189,24 @@ class ChatReply(BaseModel):
         description="The COMPLETE revised prompt, only when the user asked "
         "for a modification",
     )
+    critic: CriticReport | None = Field(
+        default=None,
+        description="Automatic Critic re-verification report when updated_prompt is returned",
+    )
+
+
+# --------------------------------------------------------------------------
+# In-app live prompt runner ("Test this prompt")
+# --------------------------------------------------------------------------
+class TestPromptRequest(BaseModel):
+    __test__: ClassVar[bool] = False
+    prompt: str = Field(min_length=1, max_length=24000)
+    variables: dict[str, str] = Field(default_factory=dict)
+    user_input: str = Field(default="", max_length=12000)
+
+
+class TestPromptResponse(BaseModel):
+    __test__: ClassVar[bool] = False
+    rendered_prompt: str
+    output: str
+    model: str

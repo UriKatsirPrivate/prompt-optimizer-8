@@ -48,7 +48,7 @@ def test_client_is_constructed_lazily_with_vertexai_and_cached(monkeypatch):
     ctor = MagicMock(return_value=MagicMock())
     monkeypatch.setattr("app.llm.genai.Client", ctor)
 
-    llm = LLM(model="gemini-4-hydrogen")
+    llm = LLM(model="gemini-helium")
     ctor.assert_not_called()
 
     first = llm.client
@@ -185,3 +185,20 @@ async def test_max_concurrency_limits_simultaneous_calls():
     )
 
     assert peak <= 2
+
+
+async def test_generate_text_returns_trimmed_text_with_config():
+    resp = MagicMock(text="  The answer is 42.  ")
+    client, call = _client_returning(resp)
+    llm = LLM(model="gemini-helium", client=client)
+
+    out = await llm.generate_text(
+        prompt="Compute 6 * 7",
+        max_output_tokens=512,
+    )
+
+    assert out == "The answer is 42."
+    cfg = call.await_args.kwargs["config"]
+    assert cfg.max_output_tokens == 512
+    assert cfg.temperature is None
+

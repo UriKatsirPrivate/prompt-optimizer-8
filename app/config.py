@@ -11,15 +11,20 @@ class Settings:
     """
 
     model: str = field(
-        default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
-    )
-    temperature: float = field(
-        default_factory=lambda: float(os.environ.get("GEMINI_TEMPERATURE", "0.2"))
+        default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-helium")
     )
     max_concurrency: int = field(
         default_factory=lambda: int(os.environ.get("GEMINI_MAX_CONCURRENCY", "5"))
     )
-    max_critic_revisions: int = 1
+    max_critic_revisions: int = 2
+    test_prompt_max_output_tokens: int = field(
+        default_factory=lambda: int(
+            os.environ.get("TEST_PROMPT_MAX_OUTPUT_TOKENS", "2048")
+        )
+    )
+    rate_limit_rpm: int = field(
+        default_factory=lambda: int(os.environ.get("RATE_LIMIT_RPM", "30"))
+    )
 
 
 def get_settings() -> Settings:

@@ -5,6 +5,8 @@ import pytest
 from app.config import Settings
 from app.models import (
     ChatReply,
+    ClarifyQuestion,
+    ClarifyResponse,
     CriticCheck,
     CriticReport,
     TechniqueVerdict,
@@ -18,7 +20,8 @@ from app.techniques import TECHNIQUES
 class FakeLLM:
     """Duck-typed stand-in for app.llm.LLM with deterministic outputs.
 
-    - Records every call as (schema.__name__, system, user) in self.calls.
+    - Records every structured call as (schema.__name__, system, user) in self.calls.
+    - Records every text test call in self.text_calls.
     - Verdicts deliberately come back with a wrong technique_id ("99") and a
       wrong name, so tests can prove the pipeline overwrites both from the
       catalog.
@@ -36,12 +39,17 @@ class FakeLLM:
         irrelevant_ids: tuple[str, ...] = ("04", "07"),
         error: Exception | None = None,
         chat_updated_prompt: str | None = None,
+        needs_clarification: bool = False,
+        test_output: str = "fake live gemini output",
     ) -> None:
         self.reject_critic_first_n = reject_critic_first_n
         self.irrelevant_ids = set(irrelevant_ids)
         self.error = error
         self.chat_updated_prompt = chat_updated_prompt
+        self.needs_clarification = needs_clarification
+        self.test_output = test_output
         self.calls: list[tuple[str, str, str]] = []
+        self.text_calls: list[dict] = []
         self._verdict_calls = 0
         self._writer_calls = 0
         self._critic_calls = 0
@@ -53,6 +61,17 @@ class FakeLLM:
         self.calls.append((schema.__name__, system, user))
         if self.error is not None:
             raise self.error
+        if issubclass(schema, ClarifyResponse):
+            return ClarifyResponse(
+                reasoning="Use case is ambiguous" if self.needs_clarification else "Clear enough",
+                needs_clarification=self.needs_clarification,
+                questions=[
+                    ClarifyQuestion(question="What format should the output use?", placeholder="JSON or bullet list"),
+                    ClarifyQuestion(question="Will source text be pasted in?", placeholder="Yes, full document"),
+                    ClarifyQuestion(question="Who is the audience?", placeholder="Engineering leads"),
+                    ClarifyQuestion(question="Extra 4th question should be trimmed", placeholder="Trimmed"),
+                ],
+            )
         if issubclass(schema, UseCaseProfile):
             return UseCaseProfile(
                 summary="Summarize legal contracts into risk bullet points.",
@@ -71,7 +90,7 @@ class FakeLLM:
             self._writer_calls += 1
             return WriterOutput(
                 design_notes=f"design notes for draft {self._writer_calls}",
-                optimized_prompt=f"OPTIMIZED PROMPT (draft {self._writer_calls})",
+                optimized_prompt=f"OPTIMIZED PROMPT (draft {self._writer_calls}) with {{{{SOURCE_TEXT}}}}",
             )
         if issubclass(schema, ChatReply):
             return ChatReply(
@@ -93,6 +112,22 @@ class FakeLLM:
                 approved=approved,
             )
         raise AssertionError(f"FakeLLM got unexpected schema: {schema!r}")
+
+    async def generate_text(
+        self,
+        *,
+        prompt: str,
+        max_output_tokens: int = 2048,
+    ) -> str:
+        self.text_calls.append(
+            {
+                "prompt": prompt,
+                "max_output_tokens": max_output_tokens,
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        return self.test_output
 
     def _verdict(self, text: str) -> TechniqueVerdict:
         self._verdict_calls += 1

@@ -22,6 +22,7 @@ async def _result(optimizer):
 
 async def test_chat_grounds_the_call_in_run_context(fake_llm, optimizer):
     result = await _result(optimizer)
+    critic_before = len(fake_llm.calls_for("CriticReport"))
     reply = await optimizer.chat(
         ChatRequest(
             result=result,
@@ -30,6 +31,8 @@ async def test_chat_grounds_the_call_in_run_context(fake_llm, optimizer):
     )
     assert reply.reply == "fake chat reply"
     assert reply.updated_prompt is None
+    assert reply.critic is None
+    assert len(fake_llm.calls_for("CriticReport")) == critic_before
 
     _, _, user = fake_llm.calls_for("ChatReply")[-1]
     assert "CURRENT OPTIMIZED PROMPT" in user
@@ -59,10 +62,11 @@ async def test_chat_history_is_forwarded_in_order(fake_llm, optimizer):
     )
 
 
-def test_chat_endpoint_roundtrip_and_updated_prompt():
+def test_chat_endpoint_roundtrip_and_updated_prompt_triggers_critic():
     llm = FakeLLM(chat_updated_prompt="REVISED PROMPT FROM CHAT")
     with make_client(llm) as client:
         result = client.post("/optimize", json={"use_case": "anything"}).json()
+        critic_after_opt = len(llm.calls_for("CriticReport"))
         resp = client.post(
             "/chat",
             json={
@@ -74,6 +78,9 @@ def test_chat_endpoint_roundtrip_and_updated_prompt():
     body = resp.json()
     assert body["reply"] == "fake chat reply"
     assert body["updated_prompt"] == "REVISED PROMPT FROM CHAT"
+    assert body["critic"] is not None
+    assert body["critic"]["approved"] is True
+    assert len(llm.calls_for("CriticReport")) == critic_after_opt + 1
 
 
 def test_chat_endpoint_requires_messages():

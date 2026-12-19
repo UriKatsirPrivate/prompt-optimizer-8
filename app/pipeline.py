@@ -1,14 +1,17 @@
-"""The runtime multi-agent pipeline: analyzer -> 8 parallel technique judges
--> prompt writer -> critic, with a bounded revision loop.
+"""The runtime multi-agent pipeline: (optional clarify) -> analyzer -> 8 parallel
+technique judges -> prompt writer -> critic, with a bounded revision loop, plus
+human-in-the-loop rewrite, critic-verified follow-up chat, and live prompt test.
 
-Each stage is one structured LLM call. The system prompts below are the heart
-of the service — each one is scoped to a single job and grounded in the deck's
-two facts (weights remember vaguely, context remembers exactly; every token
-gets a fixed budget of thought).
+Each stage is one structured LLM call (except test_prompt, which executes the
+generated prompt directly). The system prompts below are the heart of the
+service — each one is scoped to a single job and grounded in the deck's two
+facts (weights remember vaguely, context remembers exactly; every token gets a
+fixed budget of thought).
 """
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -17,10 +20,15 @@ from .llm import LLM
 from .models import (
     ChatReply,
     ChatRequest,
+    ClarificationItem,
+    ClarifyRequest,
+    ClarifyResponse,
     CriticReport,
     OptimizeRequest,
     OptimizeResponse,
     TechniqueVerdict,
+    TestPromptRequest,
+    TestPromptResponse,
     UseCaseProfile,
     WriterOutput,
 )
@@ -28,6 +36,7 @@ from .techniques import TECHNIQUES, TECHNIQUES_BY_ID, Technique, technique_card
 
 
 ProgressCallback = Callable[[dict[str, Any]], Awaitable[None]]
+_PLACEHOLDER_RE = re.compile(r"\{\{\s*([A-Z0-9_]{1,64})\s*\}\}")
 
 
 async def _no_progress(event: dict[str, Any]) -> None:
@@ -42,10 +51,47 @@ def _join(*blocks: str) -> str:
     return "\n\n".join(blocks)
 
 
+def _format_stakes(stakes: str) -> str | None:
+    if stakes != "high":
+        return None
+    return (
+        "high (production/financial/legal/safety — apply full refusal and "
+        "human-verification rigor)"
+    )
+
+
+def _format_clarifications(items: list[ClarificationItem]) -> str | None:
+    answered = [c for c in items if c.answer.strip()]
+    if not answered:
+        return None
+    return "\n".join(
+        f"Q: {c.question.strip()}\nA: {c.answer.strip()}" for c in answered
+    )
+
+
+CLARIFY_SYSTEM = """\
+You are a pre-flight prompt-engineering intake specialist. Given a user's \
+use case (plus any existing prompt and stakes), decide whether critical \
+details are missing or ambiguous enough that asking 2-3 brief questions will \
+materially improve the optimized prompt.
+
+Good reasons to ask (set needs_clarification=true):
+- The input source is unclear (will source text be pasted in, fetched, or absent?).
+- The desired output format, audience, or decision criteria are unstated.
+- Edge cases, domain constraints, or failure costs are ambiguous.
+
+Set needs_clarification=false (and return an empty questions list) when the \
+use case is already specific and actionable — never ask busywork questions.
+
+When needs_clarification=true, return 2-3 short, concrete questions, each \
+with a brief example placeholder answer.\
+"""
+
+
 ANALYZER_SYSTEM = """\
 You are an expert use-case analyst for LLM applications. Given a use case \
-(and possibly an existing prompt), classify the task honestly — do not \
-flatter it or assume capabilities it does not need.
+(and possibly an existing prompt, stakes, and clarifications), classify the \
+task honestly — do not flatter it or assume capabilities it does not need.
 
 Ground every flag in what the task actually requires:
 - involves_math: arithmetic, dates, aggregation, or unit work that must be exact.
@@ -58,7 +104,7 @@ task depends on.
 input->output examples.
 - reasoning_heavy: multi-step reasoning, not lookup or rewording.
 - refusal_matters: a confident wrong answer is costly; "I don't know" is a \
-valid and desirable outcome.
+valid and desirable outcome. (Always set true when stakes are declared high.)
 
 Be conservative: set a flag true only when the use case genuinely calls for \
 it. Restate the use case in one paragraph, in your own words, as the summary.\
@@ -96,7 +142,10 @@ suppress step-by-step working, and pasted context must not replace the \
 search-tool instruction.
 
 Hard requirements for optimized_prompt:
-- Structure it in clearly delimited sections.
+- Structure it in clearly delimited sections. Use explicit newline \
+characters (\n) to separate every section header, paragraph, numbered or \
+bulleted list item, XML tag, and few-shot example — never collapse the \
+prompt into a single line.
 - If 01: include a clearly delimited context slot for EVERY source the task \
 needs, each containing an UPPERCASE {{PLACEHOLDER}} (e.g. {{SOURCE_TEXT}}), \
 plus an explicit instruction to answer ONLY from that material and never \
@@ -149,6 +198,8 @@ by a human before it is acted on.
 - Weave the techniques into one coherent prompt — no redundancy, no \
 bolted-on checklist.
 
+When STAKES is declared high, treat the task as high-stakes for 07 and 08.
+
 When an existing prompt is provided, improve it: preserve its intent, domain \
 specifics, and any constraints that still make sense.
 
@@ -168,7 +219,10 @@ prompt text the technique is actually realized, or state that it is missing \
 or only nominally present. A technique counts as realized only if the prompt \
 text itself would cause the intended behavior — a vague mention is not \
 enough. Check each technique independently: text that satisfies one \
-obligation does not automatically satisfy another.
+obligation does not automatically satisfy another. Keep each check note \
+concise (1-2 crisp sentences): state where in the prompt the technique is \
+realized or missing, citing the exact section or clause — avoid long \
+multi-sentence recaps.
 
 Verify the specifics, and reject when any of them fail:
 - 01 needs a clearly delimited context slot with an explicit {{PLACEHOLDER}} \
@@ -239,12 +293,15 @@ context and the technique cards' first principles — never invent facts \
 about the run that are not in the context.
 2. Apply requested modifications. When the user asks for a change, set \
 updated_prompt to the COMPLETE revised prompt — never a fragment, diff, or \
-summary. Preserve every realized technique unless the user explicitly asks \
-to drop one; if the request weakens a technique, comply where sensible but \
-say so in reply, citing the technique number.
+summary. Format updated_prompt with explicit newline characters (\n) \
+separating sections, paragraphs, list items, tags, and examples. Preserve \
+every realized technique unless the user explicitly asks to drop one; if \
+the request weakens a technique, comply where sensible but say so in reply, \
+citing the technique number.
 
 Set updated_prompt ONLY when the user asked for a modification; otherwise \
-leave it null. Keep reply concise (no markdown headers), and when you \
+leave it null. Always leave critic null (the pipeline runs the critic \
+separately). Keep reply concise (no markdown headers), and when you \
 changed the prompt, summarize what changed in reply.
 
 Code rules for reply: when the user asks for code, reply MUST contain the \
@@ -258,7 +315,7 @@ google-generativeai package):
 
     client = genai.Client(vertexai=True)  # reads GOOGLE_CLOUD_PROJECT / GOOGLE_CLOUD_LOCATION + ADC
     resp = client.models.generate_content(
-        model="gemini-4-hydrogen",
+        model="gemini-helium",
         contents=filled_prompt,
     )
     print(resp.text)\
@@ -273,6 +330,20 @@ class PromptOptimizer:
     @property
     def settings(self) -> Settings:
         return self._settings
+
+    async def clarify(self, req: ClarifyRequest) -> ClarifyResponse:
+        blocks = [_block("USE CASE", req.use_case)]
+        if req.existing_prompt:
+            blocks.append(_block("EXISTING PROMPT", req.existing_prompt))
+        stakes_text = _format_stakes(req.stakes)
+        if stakes_text:
+            blocks.append(_block("STAKES", stakes_text))
+        resp = await self._llm.generate_structured(
+            system=CLARIFY_SYSTEM, user=_join(*blocks), schema=ClarifyResponse
+        )
+        if not resp.needs_clarification:
+            return resp.model_copy(update={"questions": []})
+        return resp.model_copy(update={"questions": resp.questions[:3]})
 
     async def optimize(
         self,
@@ -314,6 +385,112 @@ class PromptOptimizer:
             }
         )
 
+        writer, critic, revisions = await self._write_and_critique(
+            req, profile, selected, emit
+        )
+
+        return OptimizeResponse(
+            use_case=req.use_case,
+            existing_prompt=req.existing_prompt,
+            optimized_prompt=writer.optimized_prompt,
+            use_case_profile=profile,
+            techniques=sorted(verdicts, key=lambda v: v.technique_id),
+            critic=critic,
+            revised=revisions > 0,
+            design_notes=writer.design_notes,
+            model=self._settings.model,
+            stakes=req.stakes,
+        )
+
+    async def chat(self, req: ChatRequest) -> ChatReply:
+        blocks = [_block("USE CASE", req.result.use_case)]
+        if req.result.existing_prompt:
+            blocks.append(
+                _block(
+                    "ORIGINAL PROMPT (before optimization)", req.result.existing_prompt
+                )
+            )
+        stakes_text = _format_stakes(req.result.stakes)
+        if stakes_text:
+            blocks.append(_block("STAKES", stakes_text))
+        blocks.append(
+            _block(
+                "USE-CASE PROFILE",
+                req.result.use_case_profile.model_dump_json(indent=2),
+            )
+        )
+        blocks.append(
+            _block(
+                "TECHNIQUE VERDICTS",
+                json.dumps(
+                    [v.model_dump() for v in req.result.techniques], indent=2
+                ),
+            )
+        )
+        blocks.append(
+            _block("CRITIC REPORT", req.result.critic.model_dump_json(indent=2))
+        )
+        blocks.append(
+            _block(
+                "TECHNIQUE CATALOG",
+                "\n\n".join(technique_card(t) for t in TECHNIQUES),
+            )
+        )
+        blocks.append(
+            _block("CURRENT OPTIMIZED PROMPT", req.result.optimized_prompt)
+        )
+        blocks.append(
+            _block(
+                "CONVERSATION",
+                "\n\n".join(f"{m.role.upper()}: {m.content}" for m in req.messages),
+            )
+        )
+        reply = await self._llm.generate_structured(
+            system=CHAT_SYSTEM, user=_join(*blocks), schema=ChatReply
+        )
+        if reply.updated_prompt:
+            selected = sorted(
+                (v for v in req.result.techniques if v.relevant),
+                key=lambda v: (v.priority, v.technique_id),
+            )
+            critic = await self._critique(
+                reply.updated_prompt,
+                req.result.use_case_profile,
+                selected,
+                stakes=req.result.stakes,
+            )
+            return reply.model_copy(update={"critic": critic})
+        return reply.model_copy(update={"critic": None})
+
+    async def test_prompt(self, req: TestPromptRequest) -> TestPromptResponse:
+        """Fill {{PLACEHOLDER}} slots and execute the prompt live against Gemini."""
+
+        def _replace(match: re.Match[str]) -> str:
+            name = match.group(1)
+            val = req.variables.get(name)
+            return val if val is not None and val != "" else match.group(0)
+
+        rendered = _PLACEHOLDER_RE.sub(_replace, req.prompt)
+        if req.user_input.strip():
+            rendered = f"{rendered.rstrip()}\n\n{req.user_input.strip()}"
+
+        output = await self._llm.generate_text(
+            prompt=rendered,
+            max_output_tokens=self._settings.test_prompt_max_output_tokens,
+        )
+        return TestPromptResponse(
+            rendered_prompt=rendered,
+            output=output,
+            model=self._settings.model,
+        )
+
+    async def _write_and_critique(
+        self,
+        req: OptimizeRequest,
+        profile: UseCaseProfile,
+        selected: list[TechniqueVerdict],
+        emit: ProgressCallback,
+    ) -> tuple[WriterOutput, CriticReport, int]:
         draft = 1
         await emit(
             {"event": "stage", "stage": "writer", "status": "running", "draft": draft}
@@ -325,7 +502,9 @@ class PromptOptimizer:
         await emit(
             {"event": "stage", "stage": "critic", "status": "running", "round": draft}
         )
-        critic = await self._critique(writer.optimized_prompt, profile, selected)
+        critic = await self._critique(
+            writer.optimized_prompt, profile, selected, stakes=req.stakes
+        )
         await emit(
             {
                 "event": "stage",
@@ -366,7 +545,9 @@ class PromptOptimizer:
                     "round": draft,
                 }
             )
-            critic = await self._critique(writer.optimized_prompt, profile, selected)
+            critic = await self._critique(
+                writer.optimized_prompt, profile, selected, stakes=req.stakes
+            )
             await emit(
                 {
                     "event": "stage",
@@ -377,66 +558,18 @@ class PromptOptimizer:
                 }
             )
 
-        return OptimizeResponse(
-            use_case=req.use_case,
-            existing_prompt=req.existing_prompt,
-            optimized_prompt=writer.optimized_prompt,
-            use_case_profile=profile,
-            techniques=sorted(verdicts, key=lambda v: v.technique_id),
-            critic=critic,
-            revised=revisions > 0,
-            design_notes=writer.design_notes,
-            model=self._settings.model,
-        )
-
-    async def chat(self, req: ChatRequest) -> ChatReply:
-        blocks = [_block("USE CASE", req.result.use_case)]
-        if req.result.existing_prompt:
-            blocks.append(
-                _block(
-                    "ORIGINAL PROMPT (before optimization)", req.result.existing_prompt
-                )
-            )
-        blocks.append(
-            _block(
-                "USE-CASE PROFILE",
-                req.result.use_case_profile.model_dump_json(indent=2),
-            )
-        )
-        blocks.append(
-            _block(
-                "TECHNIQUE VERDICTS",
-                json.dumps(
-                    [v.model_dump() for v in req.result.techniques], indent=2
-                ),
-            )
-        )
-        blocks.append(
-            _block("CRITIC REPORT", req.result.critic.model_dump_json(indent=2))
-        )
-        blocks.append(
-            _block(
-                "TECHNIQUE CATALOG",
-                "\n\n".join(technique_card(t) for t in TECHNIQUES),
-            )
-        )
-        blocks.append(
-            _block("CURRENT OPTIMIZED PROMPT", req.result.optimized_prompt)
-        )
-        blocks.append(
-            _block(
-                "CONVERSATION",
-                "\n\n".join(f"{m.role.upper()}: {m.content}" for m in req.messages),
-            )
-        )
-        return await self._llm.generate_structured(
-            system=CHAT_SYSTEM, user=_join(*blocks), schema=ChatReply
-        )
+        return writer, critic, revisions
 
     async def _analyze(self, req: OptimizeRequest) -> UseCaseProfile:
         blocks = [_block("USE CASE", req.use_case)]
         if req.existing_prompt:
             blocks.append(_block("EXISTING PROMPT", req.existing_prompt))
+        stakes_text = _format_stakes(req.stakes)
+        if stakes_text:
+            blocks.append(_block("STAKES", stakes_text))
+        clar = _format_clarifications(req.clarifications)
+        if clar:
+            blocks.append(_block("CLARIFICATIONS", clar))
         return await self._llm.generate_structured(
             system=ANALYZER_SYSTEM, user=_join(*blocks), schema=UseCaseProfile
         )
@@ -445,47 +578,48 @@ class PromptOptimizer:
         self,
         req: OptimizeRequest,
         profile: UseCaseProfile,
-        emit: ProgressCallback = _no_progress,
+        emit: ProgressCallback,
     ) -> list[TechniqueVerdict]:
+        """Run all 8 technique judges concurrently, emitting as each finishes."""
         done = 0
-        lock = asyncio.Lock()
+        total = len(TECHNIQUES)
 
-        async def judge_and_report(t: Technique) -> TechniqueVerdict:
+        async def run_one(t: Technique) -> TechniqueVerdict:
             nonlocal done
-            v = await self._judge(t, req, profile)
-            async with lock:
-                done += 1
-                await emit(
-                    {
-                        "event": "judge_done",
-                        "technique_id": t.id,
-                        "name": t.name,
-                        "relevant": v.relevant,
-                        "priority": v.priority,
-                        "done": done,
-                        "total": len(TECHNIQUES),
-                    }
-                )
-            return v
-
-        raw = await asyncio.gather(*(judge_and_report(t) for t in TECHNIQUES))
-        verdicts: list[TechniqueVerdict] = []
-        for t, v in zip(TECHNIQUES, raw):
-            update: dict[str, str] = {"technique_id": t.id, "name": t.name}
+            v = await self._judge_one(req, profile, t)
+            update: dict[str, Any] = {"technique_id": t.id, "name": t.name}
             if not v.relevant:
                 update["application"] = ""
-            verdicts.append(v.model_copy(update=update))
-        return verdicts
+            v = v.model_copy(update=update)
+            done += 1
+            await emit(
+                {
+                    "event": "judge_done",
+                    "technique_id": t.id,
+                    "name": t.name,
+                    "relevant": v.relevant,
+                    "priority": v.priority,
+                    "done": done,
+                    "total": total,
+                }
+            )
+            return v
 
-    async def _judge(
-        self, technique: Technique, req: OptimizeRequest, profile: UseCaseProfile
+        return list(await asyncio.gather(*(run_one(t) for t in TECHNIQUES)))
+
+    async def _judge_one(
+        self, req: OptimizeRequest, profile: UseCaseProfile, t: Technique
     ) -> TechniqueVerdict:
-        blocks = [
-            _block("TECHNIQUE UNDER JUDGMENT", technique_card(technique)),
-            _block("USE CASE", req.use_case),
-        ]
+        blocks = [_block("TECHNIQUE", technique_card(t))]
+        blocks.append(_block("USE CASE", req.use_case))
         if req.existing_prompt:
             blocks.append(_block("EXISTING PROMPT", req.existing_prompt))
+        stakes_text = _format_stakes(req.stakes)
+        if stakes_text:
+            blocks.append(_block("STAKES", stakes_text))
+        clar = _format_clarifications(req.clarifications)
+        if clar:
+            blocks.append(_block("CLARIFICATIONS", clar))
         blocks.append(_block("USE-CASE PROFILE", profile.model_dump_json(indent=2)))
         return await self._llm.generate_structured(
             system=JUDGE_SYSTEM, user=_join(*blocks), schema=TechniqueVerdict
@@ -501,21 +635,19 @@ class PromptOptimizer:
     ) -> WriterOutput:
         blocks = [_block("USE CASE", req.use_case)]
         if req.existing_prompt:
-            blocks.append(
-                _block("EXISTING PROMPT TO IMPROVE", req.existing_prompt)
-            )
+            blocks.append(_block("EXISTING PROMPT", req.existing_prompt))
+        stakes_text = _format_stakes(req.stakes)
+        if stakes_text:
+            blocks.append(_block("STAKES", stakes_text))
+        clar = _format_clarifications(req.clarifications)
+        if clar:
+            blocks.append(_block("CLARIFICATIONS", clar))
         blocks.append(_block("USE-CASE PROFILE", profile.model_dump_json(indent=2)))
-        for v in selected:
-            card = technique_card(TECHNIQUES_BY_ID[v.technique_id])
-            blocks.append(
-                _block(
-                    f"SELECTED TECHNIQUE {v.technique_id} (priority {v.priority})",
-                    f"{card}\nApplication note: {v.application}",
-                )
-            )
-        if previous_draft is not None:
+        blocks.append(
+            _block("SELECTED TECHNIQUES", self._format_selected(selected))
+        )
+        if previous_draft and feedback:
             blocks.append(_block("PREVIOUS DRAFT", previous_draft))
-        if feedback:
             blocks.append(_block("CRITIC FEEDBACK", feedback))
         return await self._llm.generate_structured(
             system=WRITER_SYSTEM, user=_join(*blocks), schema=WriterOutput
@@ -523,22 +655,32 @@ class PromptOptimizer:
 
     async def _critique(
         self,
-        optimized_prompt: str,
+        prompt: str,
         profile: UseCaseProfile,
         selected: list[TechniqueVerdict],
+        *,
+        stakes: str = "standard",
     ) -> CriticReport:
         blocks = [
-            _block("OPTIMIZED PROMPT", optimized_prompt),
             _block("USE-CASE PROFILE", profile.model_dump_json(indent=2)),
+            _block("STAKES", stakes),
+            _block("TECHNIQUES TO VERIFY", self._format_selected(selected)),
+            _block("OPTIMIZED PROMPT", prompt),
         ]
-        for v in selected:
-            card = technique_card(TECHNIQUES_BY_ID[v.technique_id])
-            blocks.append(
-                _block(
-                    f"SELECTED TECHNIQUE {v.technique_id}",
-                    f"{card}\nApplication note: {v.application}",
-                )
-            )
         return await self._llm.generate_structured(
             system=CRITIC_SYSTEM, user=_join(*blocks), schema=CriticReport
         )
+
+    @staticmethod
+    def _format_selected(selected: list[TechniqueVerdict]) -> str:
+        if not selected:
+            return "(none — produce a clean, direct prompt without forcing techniques)"
+        chunks = []
+        for v in selected:
+            card = technique_card(TECHNIQUES_BY_ID[v.technique_id])
+            chunks.append(
+                f"{card}\n"
+                f"Judge priority: {v.priority}\n"
+                f"Tailored application: {v.application}"
+            )
+        return "\n\n---\n\n".join(chunks)

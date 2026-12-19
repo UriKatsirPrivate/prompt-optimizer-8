@@ -144,3 +144,9 @@ def test_critic_has_reject_rule_per_technique():
     assert "reject its absence" in CRITIC_SYSTEM  # 07
     assert '"double-check your work" line is a rejection' in CRITIC_SYSTEM  # 08
     assert "does not automatically satisfy another" in CRITIC_SYSTEM
+
+
+def test_writer_and_chat_require_explicit_newlines():
+    assert "explicit newline" in WRITER_SYSTEM
+    assert "single line" in WRITER_SYSTEM
+    assert "explicit newline" in CHAT_SYSTEM

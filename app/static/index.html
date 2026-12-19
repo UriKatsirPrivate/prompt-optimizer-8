@@ -4,377 +4,189 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Prompt Optimizer — prompting from first principles</title>
-<script>
-  /* restore saved theme before first paint; dark is the default */
-  if (localStorage.getItem("theme") === "light")
-    document.documentElement.dataset.theme = "light";
-</script>
+<script src="/static/theme.js"></script>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%E2%9C%8D%3C/text%3E%3C/svg%3E">
-<style>
-  :root {
-    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    /* "Monochrome ink" — achromatic chrome; the only chroma on the page is
-       semantic: green = applied/approved, red = rejected/error. */
-    /* dark theme (default) */
-    color-scheme: dark;
-    --bg: #141416;
-    --panel: #1d1d20;
-    --ink: #e8e8ea;
-    --muted: #9a9aa2;
-    --line: #2e2e33;
-    --accent: #e8e8ea;
-    --accent-hover: #ffffff;
-    --accent-ink: #c9c9cf;
-    --accent-soft: #232327;
-    --accent-contrast: #141416;
-    --accent-disabled: #55555c;
-    --good: #3fbf7f;
-    --good-bg: #16281e;
-    --good-contrast: #0c1f14;
-    --warn: #e05252;
-    --warn-bg: #381d1d;
-    --skip: #6a6a72;
-    --field: #18181b;
-    --chip-bg: #27272b;
-  }
-  [data-theme="light"] {
-    color-scheme: light;
-    --bg: #fafaf9;
-    --panel: #ffffff;
-    --ink: #1a1a1e;
-    --muted: #6f6f78;
-    --line: #e2e2df;
-    --accent: #1a1a1e;
-    --accent-hover: #000000;
-    --accent-ink: #3a3a40;
-    --accent-soft: #efefed;
-    --accent-contrast: #ffffff;
-    --accent-disabled: #b9b9be;
-    --good: #1e7a4d;
-    --good-bg: #e3f0e8;
-    --good-contrast: #ffffff;
-    --warn: #c03535;
-    --warn-bg: #fbe9e9;
-    --skip: #a4a4aa;
-    --field: #fcfcfb;
-    --chip-bg: #ededeb;
-  }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; background: var(--bg); color: var(--ink);
-    font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  }
-  header {
-    padding: 20px 28px; border-bottom: 1px solid var(--line); background: var(--panel);
-    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
-    position: sticky; top: 0; z-index: 20;
-  }
-  header h1 { margin: 0; font-size: 19px; letter-spacing: -0.01em; }
-  header .sub { color: var(--muted); font-size: 13px; }
-  header .model { margin-left: auto; font-family: var(--mono); font-size: 12px; color: var(--muted); }
-  button.theme-toggle {
-    border: 1px solid var(--line); background: transparent; color: var(--muted);
-    border-radius: 8px; padding: 5px 12px; font-size: 12.5px; cursor: pointer;
-  }
-  button.theme-toggle:hover { color: var(--ink); border-color: var(--muted); }
-  header .gh-link { align-self: center; display: flex; }
-  header .gh-link img { height: 24px; width: auto; display: block; opacity: 0.85; }
-  header .gh-link:hover img { opacity: 1; }
-  /* the icon is light-on-dark; flip it for the light theme, keeping the blue border */
-  [data-theme="light"] header .gh-link img { filter: invert(1) hue-rotate(180deg); }
-
-  main {
-    display: grid; grid-template-columns: minmax(340px, 430px) 1fr;
-    gap: 24px; padding: 24px 28px; max-width: 1400px; margin: 0 auto;
-  }
-  @media (max-width: 900px) {
-    main { grid-template-columns: 1fr; }
-    /* single column: a fixed sidebar would cover the results, so keep the
-       chat in flow, sized to fit the window */
-    .left-col.chat-mode { position: static; width: auto; }
-    main.chat-active section { grid-column: auto; }
-    #chat-panel.on { max-height: 72vh; }
-  }
-
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
-  .left-col { display: flex; flex-direction: column; gap: 24px;
-    align-self: start; position: sticky; top: 24px; }
-
-  /* chat-mode: pin the whole left column to the viewport so the chat
-     fits the window and floats regardless of main-page scrolling */
-  .left-col.chat-mode {
-    position: fixed; top: 24px;
-    height: calc(100vh - 48px);
-    width: min(430px, calc(100vw - 56px));
-    left: calc(max(0px, (100vw - 1400px) / 2) + 28px);
-    z-index: 10;
-  }
-  .left-col.chat-mode form { overflow-y: auto; }
-  /* the fixed column leaves the grid flow — keep the results in column 2 */
-  main.chat-active section { grid-column: 2; }
-
-  #run-summary { display: none; padding: 10px 14px; }
-  #run-summary.on { display: flex; align-items: center; gap: 8px; }
-  #toggle-form { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
-    border: 0; background: transparent; color: var(--ink); cursor: pointer;
-    font-size: 13px; text-align: left; padding: 4px 2px; }
-  #start-over { border: 1px solid var(--line); background: transparent;
-    color: var(--muted); border-radius: 8px; padding: 6px 10px; font-size: 12px;
-    cursor: pointer; white-space: nowrap; }
-  #start-over:hover { color: var(--warn); border-color: var(--warn); }
-  .rs-label { font-size: 11px; font-weight: 700; text-transform: uppercase;
-    letter-spacing: .08em; color: var(--muted); white-space: nowrap; }
-  .rs-text { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rs-chevron { color: var(--muted); transition: transform .2s; }
-
-  #chat-panel { display: none; }
-  #chat-panel.on { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-  #chat-messages { flex: 1; min-height: 120px; overflow-y: auto;
-    display: flex; flex-direction: column; gap: 14px; margin-bottom: 12px;
-    scroll-behavior: smooth; }
-  .chat-row { display: flex; gap: 10px; }
-  .chat-row.user { justify-content: flex-end; }
-  .chat-avatar { flex: 0 0 26px; height: 26px; border-radius: 50%;
-    background: var(--accent-soft); color: var(--accent-ink); font-size: 13px;
-    display: flex; align-items: center; justify-content: center; }
-  .chat-msg { font-size: 13.5px; line-height: 1.55; white-space: pre-wrap;
-    word-break: break-word; }
-  .chat-msg.user { background: var(--accent); color: var(--accent-contrast); padding: 9px 14px;
-    border-radius: 18px; border-bottom-right-radius: 5px; max-width: 85%; }
-  .chat-msg.assistant { color: var(--ink); padding: 3px 0; }
-  .chat-msg.chat-error { color: var(--warn); }
-  .chat-code { margin: 8px 0; padding: 10px 12px; background: var(--field);
-    border: 1px solid var(--line); border-radius: 8px;
-    font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-word;
-    overflow-x: auto; }
-  .typing { display: inline-flex; gap: 4px; padding: 6px 0; }
-  .typing span { width: 7px; height: 7px; border-radius: 50%;
-    background: var(--muted); animation: blink 1.2s infinite; }
-  .typing span:nth-child(2) { animation-delay: .2s; }
-  .typing span:nth-child(3) { animation-delay: .4s; }
-  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
-
-  .composer { display: flex; align-items: flex-end; gap: 8px;
-    border: 1px solid var(--line); border-radius: 24px;
-    background: var(--field); padding: 8px 8px 8px 16px; }
-  .composer:focus-within { border-color: var(--accent); }
-  .composer textarea { flex: 1; border: 0; background: transparent; resize: none;
-    padding: 6px 0; max-height: 120px; font-family: inherit; font-size: 13.5px;
-    line-height: 1.5; }
-  .composer textarea:focus { outline: none; }
-  .composer button { flex: 0 0 34px; height: 34px; border-radius: 50%;
-    border: 0; background: var(--accent); color: var(--accent-contrast); font-size: 16px;
-    cursor: pointer; display: flex; align-items: center; justify-content: center; }
-  .composer button:hover:not(:disabled) { background: var(--accent-hover); }
-  .composer button:disabled { background: var(--chip-bg); color: var(--muted); cursor: default; }
-
-  label { display: block; font-weight: 600; font-size: 13px; margin: 14px 0 6px; }
-  label:first-of-type { margin-top: 0; }
-  label .opt { font-weight: 400; color: var(--muted); }
-  textarea {
-    width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
-    font: 13px/1.5 var(--mono); resize: vertical; background: var(--field); color: var(--ink);
-  }
-  textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
-  #use-case { min-height: 120px; }
-  #existing-prompt { min-height: 90px; }
-
-  button.primary {
-    margin-top: 16px; width: 100%; padding: 11px; border: 0; border-radius: 8px;
-    background: var(--accent); color: var(--accent-contrast); font-size: 15px; font-weight: 600; cursor: pointer;
-  }
-  button.primary:hover { background: var(--accent-hover); }
-  button.primary:disabled { background: var(--accent-disabled); cursor: default; }
-  .hint { color: var(--muted); font-size: 12px; margin-top: 10px; }
-
-  #status { display: none; margin-top: 14px; padding: 12px; border-radius: 8px;
-    background: var(--accent-soft); color: var(--accent-ink); font-size: 12.5px; }
-  #status.on { display: block; }
-  .status-top { display: flex; justify-content: space-between; gap: 10px;
-    font-weight: 600; margin-bottom: 8px; }
-  #status-stage::before {
-    content: ""; display: inline-block; width: 7px; height: 7px;
-    border-radius: 50%; background: var(--accent); margin-right: 7px;
-    animation: pulse 1.2s ease-in-out infinite;
-  }
-  @keyframes pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
-  #status-elapsed { font-family: var(--mono); font-weight: 400; white-space: nowrap; }
-  .pbar { height: 6px; border-radius: 999px; background: var(--chip-bg); overflow: hidden; }
-  .pbar-fill { height: 100%; width: 0%; background: var(--accent); transition: width .3s; }
-  .judge-dots { display: none; gap: 4px; margin-top: 8px; }
-  .judge-dots.on { display: flex; }
-  .jdot { flex: 1; text-align: center; font-family: var(--mono); font-size: 10px;
-    padding: 2px 0; border-radius: 4px; background: var(--chip-bg);
-    color: var(--muted); opacity: .55; }
-  .jdot.applied { background: var(--good); color: var(--good-contrast); opacity: 1; }
-  .jdot.skipped { color: var(--skip); text-decoration: line-through; opacity: 1; }
-  .stage-log { list-style: none; margin: 8px 0 0; padding: 0;
-    display: flex; flex-direction: column; gap: 3px; }
-  .stage-log li { color: var(--accent-ink); }
-  .stage-log li.ok { color: var(--good); }
-  .stage-log li.rej { color: var(--warn); }
-  #error { display: none; margin-top: 14px; padding: 10px 12px; border-radius: 8px;
-    background: var(--warn-bg); color: var(--warn); font-size: 13px; white-space: pre-wrap; }
-  #error.on { display: block; }
-
-  #results { display: none; flex-direction: column; gap: 20px; }
-  #results.on { display: flex; }
-  #placeholder { color: var(--muted); padding: 60px 20px; text-align: center; }
-
-  .panel h2 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-
-  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
-  .tab {
-    border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600;
-    padding: 8px 14px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px;
-  }
-  .tab:hover { color: var(--ink); }
-  .tab.active { color: var(--accent-ink); border-bottom-color: var(--accent); }
-  .tabpane { display: none; }
-  .tabpane.active { display: block; }
-
-  .prompt-head { display: flex; justify-content: flex-end; margin-bottom: 8px; }
-  pre#optimized {
-    margin: 0; padding: 14px; background: var(--field); border: 1px solid var(--line); border-radius: 8px;
-    font: 13px/1.6 var(--mono); white-space: pre-wrap; word-break: break-word; overflow: auto;
-  }
-  button.copy {
-    border: 1px solid var(--line); background: var(--panel); border-radius: 6px;
-    padding: 5px 12px; font-size: 12px; cursor: pointer; color: var(--ink);
-  }
-  button.copy:hover { border-color: var(--accent); color: var(--accent-ink); }
-
-  .badges { display: flex; gap: 8px; flex-wrap: wrap; }
-  .badge { font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px; cursor: help; }
-  .row-title {
-    font-size: 11px; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.08em; color: var(--muted); margin-bottom: 8px;
-  }
-  .badge.good { background: var(--good-bg); color: var(--good); }
-  .badge.warn { background: var(--warn-bg); color: var(--warn); }
-  .badge.neutral { background: var(--chip-bg); color: var(--muted); }
-
-  .tech-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
-  .tech {
-    border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; background: var(--field);
-  }
-  .tech.applied { border-left: 3px solid var(--good); background: var(--panel); }
-  .tech.skipped { opacity: 0.62; }
-  .tech .tag-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-  .tech .tid { font-family: var(--mono); font-size: 12px; color: var(--muted); }
-  .tech .tname { font-weight: 600; font-size: 13.5px; flex: 1; }
-  .tech .prio { font-size: 11px; font-weight: 700; color: var(--accent-ink); background: var(--accent-soft);
-    padding: 1px 7px; border-radius: 999px; }
-  .tech .state { font-size: 11px; font-weight: 700; }
-  .tech.applied .state { color: var(--good); }
-  .tech.skipped .state { color: var(--skip); }
-  .tech .reason { font-size: 12.5px; color: var(--muted); }
-  .tech .application { font-size: 12.5px; margin-top: 8px; padding: 8px 10px; border-radius: 6px;
-    background: var(--accent-soft); color: var(--accent-ink); }
-
-  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
-  .chip { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--chip-bg); color: var(--ink); cursor: help; }
-  .chip.hot { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
-  .profile-summary { font-size: 13.5px; color: var(--ink); margin: 0; }
-
-  ul.checks { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
-  ul.checks li { font-size: 13px; display: flex; gap: 8px; align-items: baseline; }
-  ul.checks .mark { font-weight: 700; }
-  ul.checks .mark.ok { color: var(--good); }
-  ul.checks .mark.bad { color: var(--warn); }
-  details { font-size: 13px; }
-  details summary { cursor: pointer; font-weight: 600; color: var(--muted); }
-  details p { white-space: pre-wrap; }
-</style>
+<link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
+<a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+<div id="live-announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+<div id="info-tooltip" role="tooltip" hidden></div>
+
 <header>
   <h1>Prompt Optimizer</h1>
   <span class="sub">prompting from first principles &middot; eight techniques, applied where they matter</span>
   <span class="model" id="model-badge"></span>
   <a class="gh-link" href="https://github.com/UriKatsirPrivate/prompt-optimizer-8" target="_blank"
-     rel="noopener" title="View source on GitHub" aria-label="View source on GitHub">
+     rel="noopener noreferrer" aria-label="View source on GitHub">
     <img src="/static/github.png" alt="GitHub">
   </a>
   <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch color theme"></button>
 </header>
 
-<main>
+<main id="main-content">
   <div class="left-col">
-  <div class="panel" id="run-summary">
-    <button type="button" id="toggle-form" title="Show the use-case form to edit and re-run">
-      <span class="rs-label">Use case</span>
-      <span class="rs-text" id="rs-text"></span>
-      <span class="rs-chevron" id="rs-chevron">▾</span>
-    </button>
-    <button type="button" id="start-over" title="Clear everything and start a new optimization">↺ Start over</button>
-  </div>
-  <form class="panel" id="form">
-    <label for="use-case">Use case</label>
-    <textarea id="use-case" required
-      placeholder="What is the prompt for? e.g. Answer questions about figures in quarterly earnings reports; users paste the report text; wrong numbers are costly."></textarea>
-
-    <label for="existing-prompt">Existing prompt <span class="opt">(optional — will be improved, intent preserved)</span></label>
-    <textarea id="existing-prompt" placeholder="Paste your current prompt, if you have one."></textarea>
-
-    <button class="primary" id="go" type="submit">Optimize</button>
-    <div class="hint">Runs a multi-agent pipeline (analyzer &rarr; 8 technique judges in parallel &rarr; writer &rarr; critic). Typically 20&ndash;60&nbsp;s.</div>
-    <div id="status">
-      <div class="status-top">
-        <span id="status-stage"></span>
-        <span id="status-elapsed"></span>
-      </div>
-      <div class="pbar"><div class="pbar-fill" id="pbar-fill"></div></div>
-      <div class="judge-dots" id="judge-dots"></div>
-      <ul class="stage-log" id="stage-log"></ul>
+    <div class="panel" id="run-summary">
+      <button type="button" id="toggle-form" aria-expanded="false" aria-controls="form">
+        <span class="rs-label">Use case</span>
+        <span class="rs-text" id="rs-text"></span>
+        <span class="rs-chevron" id="rs-chevron" aria-hidden="true">▾</span>
+      </button>
+      <button type="button" id="start-over">↺ Start over</button>
     </div>
-    <div id="error"></div>
-  </form>
 
-  <div class="panel" id="chat-panel">
-    <div class="row-title">Chat about the result</div>
-    <div id="chat-messages"></div>
-    <form id="chat-form" class="composer">
-      <textarea id="chat-input" rows="1"
-        placeholder="Ask about the result, or request a change"></textarea>
-      <button id="chat-send" type="submit" aria-label="Send" disabled>↑</button>
+    <form class="panel" id="form" novalidate>
+      <label for="use-case">Use case</label>
+      <textarea id="use-case" required aria-describedby="form-hint"
+        placeholder="What is the prompt for? e.g. Answer questions about figures in quarterly earnings reports; users paste the report text; wrong numbers are costly."></textarea>
+
+      <label for="existing-prompt">Existing prompt <span class="opt">(optional — intent preserved)</span></label>
+      <textarea id="existing-prompt" placeholder="Paste your current prompt, if you have one."></textarea>
+
+      <fieldset class="fieldset-clean">
+        <legend>Stakes</legend>
+        <div class="pill-group" role="group" aria-label="Task stakes">
+          <button type="button" class="pill-toggle" id="stakes-standard" aria-pressed="true">Standard</button>
+          <button type="button" class="pill-toggle stakes-high" id="stakes-high" aria-pressed="false">High-stakes (money / legal / health / prod)</button>
+        </div>
+      </fieldset>
+
+      <label class="check-row">
+        <input type="checkbox" id="ask-clarify" checked>
+        <span>Ask quick clarifying questions first if the use case is ambiguous</span>
+      </label>
+
+      <div id="clarify-box" hidden>
+        <p class="clarify-title">Quick clarifications (optional)</p>
+        <p class="clarify-sub" id="clarify-reason"></p>
+        <div id="clarify-fields"></div>
+        <div class="clarify-actions">
+          <button type="button" class="primary" id="clarify-submit">Optimize with answers</button>
+          <button type="button" class="secondary" id="clarify-skip">Skip &amp; optimize now</button>
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button class="primary" id="go" type="submit">Optimize</button>
+        <button class="danger-ghost" id="cancel-run" type="button" hidden>Cancel</button>
+      </div>
+      <div class="hint" id="form-hint">
+        Analyzer &rarr; 8 parallel judges &rarr; Writer &rarr; Critic (up to 2 revisions).
+        Press <span class="kbd">⌘/Ctrl</span>+<span class="kbd">Enter</span> to run.
+      </div>
+
+      <div id="status" hidden>
+        <div class="status-top">
+          <span id="status-stage"></span>
+          <span id="status-elapsed"></span>
+        </div>
+        <div class="pbar" role="progressbar" aria-label="Optimization progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="pbar">
+          <div class="pbar-fill" id="pbar-fill"></div>
+        </div>
+        <div class="judge-dots" id="judge-dots" hidden></div>
+        <ul class="stage-log" id="stage-log"></ul>
+      </div>
+      <div id="error" class="error-box" role="alert" hidden></div>
     </form>
-  </div>
+
+    <div class="panel" id="chat-panel">
+      <div class="row-title">Chat about the result</div>
+      <div class="chat-starters" id="chat-starters"></div>
+      <div id="chat-messages"></div>
+      <form id="chat-form" class="composer">
+        <label for="chat-input" class="visually-hidden">Message about the optimization result</label>
+        <textarea id="chat-input" rows="1"
+          placeholder="Ask about the result, or request a change"></textarea>
+        <button id="chat-send" type="submit" aria-label="Send message" disabled>↑</button>
+      </form>
+    </div>
   </div>
 
-  <section>
-    <div id="placeholder" class="panel">Results will appear here — the optimized prompt, plus all eight technique verdicts with the judge's reasoning.</div>
+  <section aria-label="Optimization output">
+    <div id="placeholder" class="panel">
+      <p class="placeholder-lead">
+        Results will appear here — the optimized prompt, a live Gemini test runner, all eight technique verdicts, and the Critic verification report.
+      </p>
+      <div class="preset-heading">Try an example</div>
+      <div class="preset-grid" id="preset-grid"></div>
+    </div>
 
     <div id="results">
       <div class="panel">
         <div class="row-title">Run status</div>
         <div class="badges" id="badges"></div>
-        <div class="row-title" style="margin-top:16px">Use-case profile</div>
+        <div class="row-title spaced">Use-case profile</div>
         <p class="profile-summary" id="profile-summary"></p>
         <div class="chips" id="profile-chips"></div>
       </div>
 
       <div class="panel">
-        <nav class="tabs" role="tablist">
-          <button class="tab active" type="button" data-tab="tab-prompt">Optimized prompt</button>
-          <button class="tab" type="button" data-tab="tab-techniques">Techniques</button>
-          <button class="tab" type="button" data-tab="tab-critic">Critic report</button>
-        </nav>
+        <div class="tabs" role="tablist" aria-label="Result views">
+          <button class="tab" type="button" role="tab" id="tab-btn-prompt" data-tab="tab-prompt" aria-selected="true" tabindex="0">Optimized prompt</button>
+          <button class="tab" type="button" role="tab" id="tab-btn-test" data-tab="tab-test" aria-selected="false" tabindex="-1">Test prompt</button>
+          <button class="tab" type="button" role="tab" id="tab-btn-techniques" data-tab="tab-techniques" aria-selected="false" tabindex="-1">Techniques</button>
+          <button class="tab" type="button" role="tab" id="tab-btn-critic" data-tab="tab-critic" aria-selected="false" tabindex="-1">Critic report</button>
+        </div>
 
-        <section class="tabpane active" id="tab-prompt">
+        <section class="tabpane" role="tabpanel" id="tab-prompt" aria-labelledby="tab-btn-prompt">
           <div class="prompt-head">
-            <button class="copy" id="copy" type="button">Copy</button>
+            <div class="prompt-head-left">
+              <label for="version-select" class="visually-hidden">Prompt version</label>
+              <select class="version-select" id="version-select" hidden></select>
+              <button class="seg-btn" id="restore-version" type="button" hidden>Restore this version</button>
+              <span class="meta-count" id="prompt-stats"></span>
+            </div>
+            <div class="prompt-head-right">
+              <button class="seg-btn" id="view-raw" type="button" aria-pressed="true">Raw</button>
+              <button class="seg-btn" id="view-formatted" type="button" aria-pressed="false">Formatted</button>
+              <button class="seg-btn" id="view-diff" type="button" aria-pressed="false" hidden>Diff</button>
+              <button class="seg-btn" id="download-prompt" type="button">Download</button>
+              <button class="seg-btn" id="copy" type="button">Copy</button>
+            </div>
           </div>
           <pre id="optimized"></pre>
+          <div class="formatted-prompt" id="formatted-prompt" hidden></div>
+          <div class="diff-view" id="diff-view" hidden></div>
         </section>
 
-        <section class="tabpane" id="tab-techniques">
+        <section class="tabpane" role="tabpanel" id="tab-test" aria-labelledby="tab-btn-test" hidden="until-found">
+          <p class="test-intro">
+            Fill the detected placeholders (or add sample input) and execute this prompt live against Gemini to inspect actual response quality.
+          </p>
+          <div class="test-vars" id="test-vars"></div>
+          <label for="test-extra-input">Additional user input <span class="opt">(optional — appended after the prompt)</span></label>
+          <textarea id="test-extra-input" rows="3" placeholder="e.g. What was Q3 revenue growth compared to Q2?"></textarea>
+
+          <div class="form-actions">
+            <button type="button" class="primary" id="run-test">Run prompt against Gemini</button>
+            <button type="button" class="danger-ghost" id="cancel-test" hidden>Cancel</button>
+          </div>
+          <div id="test-error" class="error-box" role="alert" hidden></div>
+          <div id="test-output-wrap" class="test-output-card" hidden>
+            <div class="test-output-head">
+              <span class="row-title" id="test-output-meta">Gemini response</span>
+              <button type="button" class="seg-btn" id="copy-test-output">Copy output</button>
+            </div>
+            <div id="test-output-body" class="test-output-body"></div>
+            <details class="notes-details" id="test-rendered-wrap">
+              <summary>Rendered prompt sent to Gemini</summary>
+              <p id="test-rendered-prompt"></p>
+            </details>
+          </div>
+        </section>
+
+        <section class="tabpane" role="tabpanel" id="tab-techniques" aria-labelledby="tab-btn-techniques" hidden="until-found">
           <div class="tech-grid" id="tech-grid"></div>
         </section>
 
-        <section class="tabpane" id="tab-critic">
-          <ul class="checks" id="critic-checks"></ul>
-          <details style="margin-top:12px">
+        <section class="tabpane" role="tabpanel" id="tab-critic" aria-labelledby="tab-btn-critic" hidden="until-found">
+          <div class="critic-summary-bar" id="critic-summary-bar" hidden>
+            <span id="critic-summary-text"></span>
+            <button type="button" class="seg-btn" id="critic-toggle-all">Expand all</button>
+          </div>
+          <div class="critic-feedback" id="critic-feedback" hidden></div>
+          <div class="critic-cards" id="critic-checks"></div>
+          <details class="notes-details">
             <summary>Writer design notes</summary>
             <p id="design-notes"></p>
           </details>
@@ -384,438 +196,6 @@
   </section>
 </main>
 
-<script>
-  const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
-    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-
-  const PROFILE_META = {
-    involves_math: ["math",
-      "The task involves arithmetic or numeric computation — feeds judge #04 (use code for math)."],
-    involves_char_level: ["char-level",
-      "Spelling, counting, or character-level work — feeds judge #05 (use code for perception tasks)."],
-    factual_recall_risk: ["recall risk",
-      "Depends on facts the model would recall from its weights — feeds judge #06 (ground it + allow 'I don't know')."],
-    source_text_available: ["source available",
-      "The user has (or can paste) source text — feeds judge #01 (paste the source)."],
-    pattern_teachable: ["pattern teachable",
-      "Output format or style can be taught with input→output examples — feeds judge #07 (few-shot the pattern)."],
-    reasoning_heavy: ["reasoning-heavy",
-      "Needs multi-step reasoning — feeds judges #02 (tokens to think) and #03 (answer last, not first)."],
-    refusal_matters: ["refusal matters",
-      "A confident wrong answer is costly — adds the 'I don't know' refusal demo to #07."],
-  };
-
-  const BADGE_TIPS = {
-    approved: "The critic verified that every applied technique is actually realized in the final prompt text.",
-    notApproved: "The critic still found unrealized techniques after the revision budget was exhausted — review before using.",
-    revised: "The first draft failed the critic's checks; the writer revised it and the critic re-checked.",
-    applied: "How many of the eight techniques the judges deemed relevant to this use case. Skipping is deliberate — see the Techniques tab for each reason.",
-    model: "The Gemini model that generated this result.",
-    taskType: "Task type detected by the use-case analyzer (stage 1 of the pipeline).",
-  };
-
-  const themeBtn = $("theme-toggle");
-  function syncThemeBtn() {
-    themeBtn.textContent =
-      document.documentElement.dataset.theme === "light" ? "☾ Dark" : "☀ Light";
-  }
-  themeBtn.addEventListener("click", () => {
-    const next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
-    document.documentElement.dataset.theme = next;
-    localStorage.setItem("theme", next);
-    syncThemeBtn();
-  });
-  syncThemeBtn();
-
-  fetch("/health").then((r) => r.json())
-    .then((h) => { $("model-badge").textContent = h.model || ""; })
-    .catch(() => {});
-
-  let timer = null;
-  const prog = { done: 0, planned: 11 };
-  let currentResult = null;
-  let chatHistory = [];
-
-  function setAssistantContent(el, text) {
-    el.innerHTML = "";
-    const fence = /```[\w-]*\n?([\s\S]*?)```/g;
-    let last = 0, m;
-    const addText = (t) => {
-      t = t.replace(/^\n+|\n+$/g, "");
-      if (!t) return;
-      const span = document.createElement("span");
-      span.textContent = t;
-      el.appendChild(span);
-    };
-    while ((m = fence.exec(text)) !== null) {
-      addText(text.slice(last, m.index));
-      const pre = document.createElement("pre");
-      pre.className = "chat-code";
-      pre.textContent = m[1].trim();
-      el.appendChild(pre);
-      last = fence.lastIndex;
-    }
-    addText(text.slice(last));
-  }
-
-  function scrollRowToTop(msgEl) {
-    const box = $("chat-messages");
-    const row = msgEl.closest(".chat-row") || msgEl;
-    box.scrollTop +=
-      row.getBoundingClientRect().top - box.getBoundingClientRect().top - 4;
-  }
-
-  function addBubble(role, text) {
-    const row = document.createElement("div");
-    row.className = `chat-row ${role}`;
-    if (role === "assistant") {
-      const avatar = document.createElement("div");
-      avatar.className = "chat-avatar";
-      avatar.textContent = "✦";
-      row.appendChild(avatar);
-    }
-    const msg = document.createElement("div");
-    msg.className = `chat-msg ${role}`;
-    msg.textContent = text;
-    row.appendChild(msg);
-    $("chat-messages").appendChild(row);
-    $("chat-messages").scrollTop = $("chat-messages").scrollHeight;
-    return msg;
-  }
-
-  async function sendChat() {
-    const text = $("chat-input").value.trim();
-    if (!text || !currentResult) return;
-    $("chat-input").value = "";
-    $("chat-input").style.height = "auto";
-    chatHistory.push({ role: "user", content: text });
-    addBubble("user", text);
-    const pending = addBubble("assistant", "");
-    pending.innerHTML =
-      '<span class="typing"><span></span><span></span><span></span></span>';
-    $("chat-send").disabled = true;
-    try {
-      const res = await fetch("/chat", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          result: currentResult,
-          messages: chatHistory,
-        }),
-      });
-      if (!res.ok) {
-        let detail = res.statusText;
-        try { detail = (await res.json()).detail ?? detail; } catch {}
-        throw new Error(`HTTP ${res.status}: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
-      }
-      const data = await res.json();
-      chatHistory.push({ role: "assistant", content: data.reply });
-      setAssistantContent(pending, data.reply);
-      scrollRowToTop(pending);
-      if (data.updated_prompt) {
-        currentResult.optimized_prompt = data.updated_prompt;
-        $("optimized").textContent = data.updated_prompt;
-        if (!document.getElementById("edited-badge")) {
-          const b = document.createElement("span");
-          b.className = "badge neutral";
-          b.id = "edited-badge";
-          b.title = "The prompt was modified in chat after the critic's last check.";
-          b.textContent = "edited in chat";
-          $("badges").appendChild(b);
-        }
-        selectTab("tab-prompt");
-      }
-    } catch (e) {
-      pending.classList.add("chat-error");
-      pending.textContent = e.message || String(e);
-      scrollRowToTop(pending);
-    } finally {
-      $("chat-send").disabled = !$("chat-input").value.trim();
-      $("chat-input").focus();
-    }
-  }
-
-  $("chat-form").addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    sendChat();
-  });
-  $("chat-input").addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey) {
-      ev.preventDefault();
-      sendChat();
-    }
-  });
-  $("chat-input").addEventListener("input", () => {
-    const el = $("chat-input");
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 120) + "px";
-    $("chat-send").disabled = !el.value.trim();
-  });
-  $("toggle-form").addEventListener("click", () => {
-    const hidden = $("form").style.display === "none";
-    $("form").style.display = hidden ? "" : "none";
-    $("rs-chevron").style.transform = hidden ? "rotate(180deg)" : "";
-  });
-
-  $("start-over").addEventListener("click", () => {
-    if ($("go").disabled) return; // a run is in flight
-    currentResult = null;
-    chatHistory = [];
-    $("chat-messages").innerHTML = "";
-    $("chat-panel").classList.remove("on");
-    $("chat-input").value = "";
-    $("chat-send").disabled = true;
-    $("run-summary").classList.remove("on");
-    $("form").style.display = "";
-    $("use-case").value = "";
-    $("existing-prompt").value = "";
-    $("error").classList.remove("on");
-    const col = document.querySelector(".left-col");
-    col.classList.remove("chat-mode");
-    col.style.top = "";
-    col.style.height = "";
-    document.querySelector("main").classList.remove("chat-active");
-    $("results").classList.remove("on");
-    $("placeholder").style.display = "";
-    $("use-case").focus();
-  });
-
-  // Pin the chat column just below the sticky header, using its real height
-  // (it can wrap on narrow windows), and keep it sized to the viewport.
-  function layoutChatColumn() {
-    const col = document.querySelector(".left-col");
-    if (!col.classList.contains("chat-mode")) return;
-    if (window.innerWidth <= 900) {
-      col.style.top = "";
-      col.style.height = "";
-      return;
-    }
-    const headerH = document.querySelector("header").offsetHeight;
-    col.style.top = `${headerH + 16}px`;
-    col.style.height = `calc(100vh - ${headerH + 16 + 24}px)`;
-  }
-  window.addEventListener("resize", layoutChatColumn);
-
-  function resetProgress() {
-    prog.done = 0;
-    prog.planned = 11; // analyzer + 8 judges + writer + critic
-    $("pbar-fill").style.width = "0%";
-    $("stage-log").innerHTML = "";
-    $("status-stage").textContent = "Starting";
-    $("status-elapsed").textContent = "0s";
-    $("judge-dots").classList.remove("on");
-    $("judge-dots").innerHTML = ["01","02","03","04","05","06","07","08"]
-      .map((id) => `<span class="jdot" id="jdot-${id}">${id}</span>`).join("");
-  }
-
-  function bumpProgress() {
-    prog.done += 1;
-    $("pbar-fill").style.width =
-      Math.min(100, Math.round((100 * prog.done) / prog.planned)) + "%";
-  }
-
-  function logStage(text, cls) {
-    const li = document.createElement("li");
-    if (cls) li.className = cls;
-    li.textContent = text;
-    $("stage-log").appendChild(li);
-  }
-
-  function handleEvent(evt) {
-    if (evt.event === "judge_done") {
-      bumpProgress();
-      const dot = $("jdot-" + evt.technique_id);
-      if (dot) {
-        dot.classList.add(evt.relevant ? "applied" : "skipped");
-        dot.title = `#${evt.technique_id} ${evt.name} — ` +
-          (evt.relevant ? `applied (P${evt.priority})` : "skipped");
-      }
-      $("status-stage").textContent =
-        `Technique judges — ${evt.done}/${evt.total} verdicts in`;
-      return;
-    }
-    if (evt.event !== "stage") return;
-    const running = evt.status === "running";
-    if (evt.stage === "analyzer") {
-      if (running) {
-        $("status-stage").textContent = "Analyzer — classifying the use case";
-      } else {
-        bumpProgress();
-        logStage(`✓ Analyzer: ${evt.task_type}`);
-      }
-    } else if (evt.stage === "judges") {
-      if (running) {
-        $("judge-dots").classList.add("on");
-        $("status-stage").textContent =
-          `Technique judges — 0/${evt.total} verdicts in`;
-      } else {
-        logStage(`✓ Judges: ${evt.applied}/8 techniques deemed relevant`);
-      }
-    } else if (evt.stage === "writer") {
-      if (running) {
-        $("status-stage").textContent = evt.draft > 1
-          ? `Writer — revising (draft ${evt.draft})`
-          : "Writer — weaving the techniques into one prompt";
-      } else {
-        bumpProgress();
-        logStage(`✓ Writer: draft ${evt.draft} complete`);
-      }
-    } else if (evt.stage === "critic") {
-      if (running) {
-        $("status-stage").textContent = evt.round > 1
-          ? `Critic — re-checking revised draft ${evt.round}`
-          : "Critic — verifying every technique is realized";
-      } else {
-        bumpProgress();
-        if (evt.approved) {
-          logStage(`✓ Critic: draft ${evt.round} approved`, "ok");
-        } else {
-          prog.planned += 2; // a revision adds one writer + one critic call
-          logStage(`✗ Critic: rejected draft ${evt.round} — revising`, "rej");
-        }
-      }
-    }
-  }
-
-  $("form").addEventListener("submit", async (ev) => {
-    ev.preventDefault();
-    const useCase = $("use-case").value.trim();
-    if (!useCase) return;
-    const existing = $("existing-prompt").value.trim();
-
-    $("go").disabled = true;
-    $("error").classList.remove("on");
-    resetProgress();
-    $("status").classList.add("on");
-    const t0 = Date.now();
-    timer = setInterval(() => {
-      $("status-elapsed").textContent =
-        `${Math.round((Date.now() - t0) / 1000)}s`;
-    }, 250);
-
-    try {
-      const res = await fetch("/optimize/stream", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ use_case: useCase, existing_prompt: existing || null }),
-      });
-      if (!res.ok) {
-        let detail = res.statusText;
-        try { detail = (await res.json()).detail ?? detail; } catch {}
-        throw new Error(`HTTP ${res.status}: ${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
-      }
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buf = "";
-      let finalData = null;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        let nl;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (!line) continue;
-          const evt = JSON.parse(line);
-          if (evt.event === "result") finalData = evt.data;
-          else if (evt.event === "error") throw new Error(evt.detail);
-          else handleEvent(evt);
-        }
-      }
-      if (!finalData) throw new Error("stream ended without a result");
-      $("pbar-fill").style.width = "100%";
-      render(finalData);
-    } catch (e) {
-      $("error").textContent = e.message || String(e);
-      $("error").classList.add("on");
-    } finally {
-      clearInterval(timer);
-      $("status").classList.remove("on");
-      $("go").disabled = false;
-    }
-  });
-
-  function selectTab(id) {
-    document.querySelectorAll(".tab").forEach((t) =>
-      t.classList.toggle("active", t.dataset.tab === id));
-    document.querySelectorAll(".tabpane").forEach((p) =>
-      p.classList.toggle("active", p.id === id));
-  }
-  document.querySelectorAll(".tab").forEach((t) =>
-    t.addEventListener("click", () => selectTab(t.dataset.tab)));
-
-  $("copy").addEventListener("click", async () => {
-    await navigator.clipboard.writeText($("optimized").textContent);
-    $("copy").textContent = "Copied ✓";
-    setTimeout(() => { $("copy").textContent = "Copy"; }, 1500);
-  });
-
-  function render(data) {
-    $("placeholder").style.display = "none";
-    $("results").classList.add("on");
-    selectTab("tab-prompt");
-
-    currentResult = data;
-    chatHistory = [];
-    $("chat-messages").innerHTML = "";
-    $("chat-panel").classList.add("on");
-
-    $("form").style.display = "none";
-    $("rs-text").textContent = data.use_case;
-    $("rs-chevron").style.transform = "";
-    $("run-summary").classList.add("on");
-    document.querySelector(".left-col").classList.add("chat-mode");
-    document.querySelector("main").classList.add("chat-active");
-    layoutChatColumn();
-    $("chat-input").focus();
-
-    const appliedCount = (data.techniques || []).filter((t) => t.relevant).length;
-    document.querySelector('[data-tab="tab-techniques"]').textContent =
-      `Techniques ${appliedCount}/8`;
-    document.querySelector('[data-tab="tab-critic"]').textContent =
-      `Critic report ${data.critic?.approved ? "✓" : "✗"}`;
-
-    $("optimized").textContent = data.optimized_prompt;
-
-    const badges = [];
-    badges.push(data.critic?.approved
-      ? `<span class="badge good" title="${esc(BADGE_TIPS.approved)}">critic approved</span>`
-      : `<span class="badge warn" title="${esc(BADGE_TIPS.notApproved)}">critic not satisfied</span>`);
-    if (data.revised)
-      badges.push(`<span class="badge warn" title="${esc(BADGE_TIPS.revised)}">revised after critique</span>`);
-    badges.push(`<span class="badge neutral" title="${esc(BADGE_TIPS.applied)}">${appliedCount}/8 techniques applied</span>`);
-    if (data.model)
-      badges.push(`<span class="badge neutral" title="${esc(BADGE_TIPS.model)}">${esc(data.model)}</span>`);
-    $("badges").innerHTML = badges.join("");
-
-    $("tech-grid").innerHTML = (data.techniques || []).map((t) => `
-      <div class="tech ${t.relevant ? "applied" : "skipped"}">
-        <div class="tag-row">
-          <span class="tid">#${esc(t.technique_id)}</span>
-          <span class="tname">${esc(t.name)}</span>
-          ${t.relevant ? `<span class="prio">P${esc(t.priority)}</span>` : ""}
-          <span class="state">${t.relevant ? "APPLIED" : "SKIPPED"}</span>
-        </div>
-        <div class="reason">${esc(t.reason)}</div>
-        ${t.relevant && t.application ? `<div class="application">${esc(t.application)}</div>` : ""}
-      </div>`).join("");
-
-    const p = data.use_case_profile || {};
-    $("profile-summary").textContent = p.summary || "";
-    const chips = [`<span class="chip hot" title="${esc(BADGE_TIPS.taskType)}">${esc(p.task_type || "?")}</span>`];
-    for (const [key, [label, tip]] of Object.entries(PROFILE_META)) {
-      if (p[key]) chips.push(`<span class="chip" title="${esc(tip)}">${esc(label)}</span>`);
-    }
-    $("profile-chips").innerHTML = chips.join("");
-
-    $("critic-checks").innerHTML = (data.critic?.checks || []).map((c) => `
-      <li><span class="mark ${c.realized ? "ok" : "bad"}">${c.realized ? "✓" : "✗"}</span>
-        <span><strong>#${esc(c.technique_id)}</strong> — ${esc(c.note)}</span></li>`).join("")
-      || "<li>No checks reported.</li>";
-    $("design-notes").textContent = data.design_notes || "—";
-  }
-</script>
+<script src="/static/app.js"></script>
 </body>
 </html>

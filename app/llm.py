@@ -1,4 +1,4 @@
-"""Async Gemini wrapper: structured JSON output validated against Pydantic.
+"""Async Gemini wrapper: structured JSON output and live text execution.
 
 Auth is Vertex AI only (ADC / service identity), never GEMINI_API_KEY. The
 genai.Client is created lazily on first use so the app stays importable
@@ -33,12 +33,10 @@ class LLM:
     def __init__(
         self,
         model: str,
-        temperature: float = 0.2,
         client: genai.Client | None = None,
         max_concurrency: int = 5,
     ):
         self._model = model
-        self._temperature = temperature
         self._client = client
         # Caps simultaneous in-flight Gemini calls for this LLM instance
         # (shared across requests), independent of how much the pipeline
@@ -78,7 +76,6 @@ class LLM:
             system_instruction=system,
             response_mime_type="application/json",
             response_schema=schema,
-            temperature=self._temperature,
         )
         last_error: Exception | None = None
         for _attempt in range(2):
@@ -102,3 +99,19 @@ class LLM:
             f"Model output did not validate as {schema.__name__} "
             f"after retry: {last_error}"
         ) from last_error
+
+    async def generate_text(
+        self,
+        *,
+        prompt: str,
+        max_output_tokens: int = 2048,
+    ) -> str:
+        """Run a free-form prompt against Gemini and return the text response."""
+        config = types.GenerateContentConfig(
+            max_output_tokens=max_output_tokens,
+        )
+        resp = await self._call_with_retry(
+            user=prompt, config=config, label="TestPrompt"
+        )
+        text = getattr(resp, "text", None)
+        return text.strip() if isinstance(text, str) else ""
